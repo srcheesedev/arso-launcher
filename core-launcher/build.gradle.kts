@@ -12,6 +12,7 @@ kotlin { jvmToolchain(21) }
 
 dependencies {
     api(libs.coroutines.android)
+    api(project(":iconpacks"))
     implementation(libs.core.ktx)
     implementation(libs.datastore.preferences)
     testImplementation(libs.junit)

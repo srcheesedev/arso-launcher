@@ -61,7 +61,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.selection.selectable
 import dev.launcher.core.AppEntry
+import dev.launcher.iconpacks.IconPackInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +79,7 @@ fun LauncherScreen(
     homePresses: Int,
     cachedIcon: (String, Int) -> Bitmap?,
     loadIcon: (String, Int) -> Bitmap?,
+    loadIconPacks: suspend () -> List<IconPackInfo>,
     onEvent: (LauncherEvent) -> Unit,
 ) {
     val list = rememberLazyListState()
@@ -85,40 +88,56 @@ fun LauncherScreen(
     // The text field only exists while searching: an idle focusable field gets focus back
     // (and reopens the keyboard) whenever the window regains focus.
     var searching by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
 
     val dismiss = {
         keyboard?.hide()
         searching = false
+        settings = false
         expanded = null
         if (state.query.isNotEmpty()) onEvent(LauncherEvent.Query(""))
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { dismiss() }
     val launch = { app: AppEntry -> dismiss(); onEvent(LauncherEvent.Launch(app)) }
 
-    BackHandler(searching || expanded != null) { dismiss() }
+    BackHandler(searching || settings || expanded != null) { dismiss() }
     LaunchedEffect(homePresses) { dismiss(); list.scrollToItem(0) }
     LaunchedEffect(state.query) { list.scrollToItem(0) }
 
-    Box(Modifier.fillMaxSize().background(Color(0x40000000)).safeDrawingPadding(), Alignment.TopCenter) {
+    // Settings get a darker scrim so text stays readable over any wallpaper.
+    val scrim = if (settings) Color(0xCC000000) else Color(0x40000000)
+    Box(Modifier.fillMaxSize().background(scrim).safeDrawingPadding(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize()) {
-            if (searching) {
+            if (settings) {
+                SettingsScreen(state, loadIconPacks, onEvent, onClose = { settings = false })
+            } else if (searching) {
                 SearchField(state.query, onEvent) { if (state.query.isNotBlank()) state.items.firstOrNull()?.let(launch) }
             } else {
-                BasicText(
-                    stringResource(R.string.search),
-                    style = smallStyle,
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable(role = Role.Button) { expanded = null; searching = true }
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        stringResource(R.string.search),
+                        style = smallStyle,
+                        modifier = Modifier.weight(1f)
+                            .clickable(role = Role.Button) { expanded = null; searching = true }
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                    )
+                    BasicText(
+                        stringResource(R.string.settings),
+                        style = smallStyle,
+                        modifier = Modifier
+                            .clickable(role = Role.Button) { expanded = null; settings = true }
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                    )
+                }
             }
-            Box(Modifier.weight(1f)) {
+            if (!settings) Box(Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize().padding(end = 32.dp), state = list) {
                     items(state.items, key = { it.key }) { app ->
                         AppRow(
                             app = app,
                             hidden = app.key in state.hidden,
+                            iconVersion = state.iconVersion,
                             expanded = expanded == app.key,
                             cachedIcon = cachedIcon,
                             loadIcon = loadIcon,
@@ -161,6 +180,7 @@ private fun SearchField(query: String, onEvent: (LauncherEvent) -> Unit, onGo: (
 private fun AppRow(
     app: AppEntry,
     hidden: Boolean,
+    iconVersion: Int,
     expanded: Boolean,
     cachedIcon: (String, Int) -> Bitmap?,
     loadIcon: (String, Int) -> Bitmap?,
@@ -170,8 +190,9 @@ private fun AppRow(
 ) {
     val sizePx = with(LocalDensity.current) { ICON.roundToPx() }
     // Cache hit renders on the first frame; a miss decodes once off the main thread.
-    val icon by produceState<ImageBitmap?>(cachedIcon(app.key, sizePx)?.asImageBitmap(), app.key, sizePx) {
-        if (value == null) value = withContext(Dispatchers.IO) { loadIcon(app.key, sizePx) }?.asImageBitmap()
+    // Always re-resolve: produceState keeps the old value when a key (e.g. iconVersion) changes.
+    val icon by produceState<ImageBitmap?>(cachedIcon(app.key, sizePx)?.asImageBitmap(), app.key, sizePx, iconVersion) {
+        value = (cachedIcon(app.key, sizePx) ?: withContext(Dispatchers.IO) { loadIcon(app.key, sizePx) })?.asImageBitmap()
     }
     Column(
         Modifier.fillMaxWidth()
@@ -228,4 +249,59 @@ private fun AzBar(sections: List<Pair<Char, Int>>, modifier: Modifier, onPick: (
             )
         }
     }
+}
+
+@Composable
+private fun SettingsScreen(
+    state: UiState,
+    loadIconPacks: suspend () -> List<IconPackInfo>,
+    onEvent: (LauncherEvent) -> Unit,
+    onClose: () -> Unit,
+) {
+    val packs by produceState<List<IconPackInfo>?>(null) { value = loadIconPacks() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item(key = "header") {
+            Row(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(stringResource(R.string.settings), style = labelStyle, modifier = Modifier.weight(1f))
+                Action(stringResource(R.string.close), onClose)
+            }
+        }
+        item(key = "packs-title") { SectionTitle(stringResource(R.string.icon_pack)) }
+        item(key = "pack:system") {
+            Choice(stringResource(R.string.system_icons), state.iconPack == null) { onEvent(LauncherEvent.SetIconPack(null)) }
+        }
+        items(packs.orEmpty(), key = { "pack:" + it.packageName }) { pack ->
+            Choice(pack.label, state.iconPack == pack.packageName) { onEvent(LauncherEvent.SetIconPack(pack.packageName)) }
+        }
+        if (packs?.isEmpty() == true) item(key = "no-packs") { Hint(stringResource(R.string.no_icon_packs)) }
+        item(key = "hidden-title") { SectionTitle(stringResource(R.string.hidden_apps)) }
+        if (state.hiddenApps.isEmpty()) item(key = "no-hidden") { Hint(stringResource(R.string.no_hidden_apps)) }
+        items(state.hiddenApps, key = { "hidden:" + it.key }) { app ->
+            Row(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(app.label, style = labelStyle, modifier = Modifier.weight(1f))
+                Action(stringResource(R.string.unhide)) { onEvent(LauncherEvent.ToggleHidden(app)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    BasicText(text, style = smallStyle, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun Hint(text: String) {
+    BasicText(text, style = smallStyle.copy(color = Color.White.copy(alpha = 0.6f)), modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+}
+
+@Composable
+private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
+    BasicText(
+        (if (selected) "\u25CF  " else "\u25CB  ") + text,
+        style = labelStyle,
+        modifier = Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+    )
 }
