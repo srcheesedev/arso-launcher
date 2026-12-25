@@ -18,6 +18,8 @@ android {
             isMinifyEnabled = true // R8 full mode is the AGP default
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // shortcut: debug key so the optimized APK installs for testing; switch to a real keystore before publishing.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures { compose = true }
