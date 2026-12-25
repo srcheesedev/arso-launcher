@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,7 +63,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.selection.selectable
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Velocity
 import dev.launcher.core.AppEntry
+import dev.launcher.core.Favorites
 import dev.launcher.iconpacks.IconPackInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,6 +85,15 @@ private val labelStyle = TextStyle(color = Color.White, fontSize = 18.sp, shadow
 private val smallStyle = TextStyle(color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp, shadow = shadow)
 private val ICON = 36.dp
 
+/** Default-home helpers, provided by the activity. */
+class DefaultHome(
+    val isDefault: () -> Boolean,
+    val requestIntent: () -> Intent,
+    val settingsIntent: () -> Intent,
+)
+
+private enum class Screen { Home, Apps, Settings }
+
 @Composable
 fun LauncherScreen(
     state: UiState,
@@ -80,79 +101,139 @@ fun LauncherScreen(
     cachedIcon: (String, Int) -> Bitmap?,
     loadIcon: (String, Int) -> Bitmap?,
     loadIconPacks: suspend () -> List<IconPackInfo>,
+    defaultHome: DefaultHome,
     onEvent: (LauncherEvent) -> Unit,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var screen by remember { mutableStateOf(Screen.Home) }
     var expanded by remember { mutableStateOf<String?>(null) }
     // The text field only exists while searching: an idle focusable field gets focus back
     // (and reopens the keyboard) whenever the window regains focus.
     var searching by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
 
     val dismiss = {
         keyboard?.hide()
         searching = false
-        settings = false
+        screen = Screen.Home
         expanded = null
         if (state.query.isNotEmpty()) onEvent(LauncherEvent.Query(""))
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { dismiss() }
     val launch = { app: AppEntry -> dismiss(); onEvent(LauncherEvent.Launch(app)) }
+    val openApps = { expanded = null; screen = Screen.Apps }
 
-    BackHandler(searching || settings || expanded != null) { dismiss() }
+    // Hoisted: the dialog pauses the activity, which leaves Settings, so the result must land here.
+    val requestDefault = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Dialog dismissed or unavailable (e.g. denied twice): fall back to the system page.
+        if (!defaultHome.isDefault()) runCatching { context.startActivity(defaultHome.settingsIntent()) }
+    }
+
+    BackHandler(screen != Screen.Home || searching || expanded != null) { dismiss() }
     LaunchedEffect(homePresses) { dismiss(); list.scrollToItem(0) }
     LaunchedEffect(state.query) { list.scrollToItem(0) }
 
+    val favoriteKeys = remember(state.favorites) { state.favorites.mapTo(HashSet()) { it.key } }
+    val row: @Composable (AppEntry) -> Unit = { app ->
+        AppRow(
+            app = app,
+            hidden = app.key in state.hidden,
+            favorite = app.key in favoriteKeys,
+            canAddFavorite = state.favorites.size < Favorites.MAX,
+            iconVersion = state.iconVersion,
+            expanded = expanded == app.key,
+            cachedIcon = cachedIcon,
+            loadIcon = loadIcon,
+            onClick = { launch(app) },
+            onLongClick = { expanded = if (expanded == app.key) null else app.key },
+            onEvent = onEvent,
+        )
+    }
+
     // Settings get a darker scrim so text stays readable over any wallpaper.
-    val scrim = if (settings) Color(0xCC000000) else Color(0x40000000)
+    val scrim = if (screen == Screen.Settings) Color(0xCC000000) else Color(0x40000000)
     Box(Modifier.fillMaxSize().background(scrim).safeDrawingPadding(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize()) {
-            if (settings) {
-                SettingsScreen(state, loadIconPacks, onEvent, onClose = { settings = false })
-            } else if (searching) {
-                SearchField(state.query, onEvent) { if (state.query.isNotBlank()) state.items.firstOrNull()?.let(launch) }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BasicText(
-                        stringResource(R.string.search),
-                        style = smallStyle,
-                        modifier = Modifier.weight(1f)
-                            .clickable(role = Role.Button) { expanded = null; searching = true }
-                            .padding(horizontal = 24.dp, vertical = 16.dp),
-                    )
-                    BasicText(
-                        stringResource(R.string.settings),
-                        style = smallStyle,
-                        modifier = Modifier
-                            .clickable(role = Role.Button) { expanded = null; settings = true }
-                            .padding(horizontal = 24.dp, vertical = 16.dp),
-                    )
-                }
-            }
-            if (!settings) Box(Modifier.weight(1f)) {
-                LazyColumn(Modifier.fillMaxSize().padding(end = 32.dp), state = list) {
-                    items(state.items, key = { it.key }) { app ->
-                        AppRow(
-                            app = app,
-                            hidden = app.key in state.hidden,
-                            iconVersion = state.iconVersion,
-                            expanded = expanded == app.key,
-                            cachedIcon = cachedIcon,
-                            loadIcon = loadIcon,
-                            onClick = { launch(app) },
-                            onLongClick = { expanded = if (expanded == app.key) null else app.key },
-                            onEvent = onEvent,
-                        )
+            when (screen) {
+                Screen.Home -> HomeScreen(state.favorites, row, openApps, onSettings = { expanded = null; screen = Screen.Settings })
+                Screen.Settings -> SettingsScreen(
+                    state = state,
+                    loadIconPacks = loadIconPacks,
+                    isDefaultHome = remember { defaultHome.isDefault() },
+                    onSetDefault = { runCatching { requestDefault.launch(defaultHome.requestIntent()) } },
+                    onEvent = onEvent,
+                    onClose = { screen = Screen.Home },
+                )
+                Screen.Apps -> {
+                    if (searching) {
+                        SearchField(state.query, onEvent) { if (state.query.isNotBlank()) state.items.firstOrNull()?.let(launch) }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(stringResource(R.string.search), Modifier.weight(1f)) { expanded = null; searching = true }
+                            TextButton(stringResource(R.string.settings)) { expanded = null; screen = Screen.Settings }
+                        }
                     }
-                }
-                if (state.sections.size > 1) {
-                    AzBar(state.sections, Modifier.align(Alignment.CenterEnd)) { scope.launch { list.scrollToItem(it) } }
+                    Box(Modifier.weight(1f)) {
+                        LazyColumn(Modifier.fillMaxSize().padding(end = 32.dp), state = list) {
+                            items(state.items, key = { it.key }) { row(it) }
+                        }
+                        if (state.sections.size > 1) {
+                            AzBar(state.sections, Modifier.align(Alignment.CenterEnd)) { scope.launch { list.scrollToItem(it) } }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** Favourites at the bottom, thumb-reachable. Swipe up or tap "Todas las apps" for the full list. */
+@Composable
+private fun ColumnScope.HomeScreen(
+    favorites: List<AppEntry>,
+    row: @Composable (AppEntry) -> Unit,
+    onAllApps: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val swipeUp = remember {
+        object : NestedScrollConnection {
+            var pulled = 0f
+            // Upward drag the list could not use (it fits or is at its end) opens the app list.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    pulled += available.y
+                    if (pulled < -150f) { pulled = 0f; onAllApps() }
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                pulled = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    LazyColumn(
+        Modifier.weight(1f).fillMaxWidth().nestedScroll(swipeUp),
+        verticalArrangement = Arrangement.Bottom,
+    ) {
+        if (favorites.isEmpty()) item(key = "empty") { Hint(stringResource(R.string.no_favorites)) }
+        items(favorites, key = { it.key }) { row(it) }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(stringResource(R.string.all_apps), Modifier.weight(1f), onAllApps)
+        TextButton(stringResource(R.string.settings), onClick = onSettings)
+    }
+}
+
+@Composable
+private fun TextButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    BasicText(
+        text,
+        style = smallStyle,
+        modifier = modifier.clickable(role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 16.dp),
+    )
 }
 
 @Composable
@@ -180,6 +261,8 @@ private fun SearchField(query: String, onEvent: (LauncherEvent) -> Unit, onGo: (
 private fun AppRow(
     app: AppEntry,
     hidden: Boolean,
+    favorite: Boolean,
+    canAddFavorite: Boolean,
     iconVersion: Int,
     expanded: Boolean,
     cachedIcon: (String, Int) -> Bitmap?,
@@ -209,7 +292,13 @@ private fun AppRow(
             }
         }
         if (expanded) {
-            Row(Modifier.padding(start = ICON + 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            // FlowRow: three actions do not fit one line on narrow phones.
+            FlowRow(Modifier.padding(start = ICON + 8.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (favorite || canAddFavorite) {
+                    Action(stringResource(if (favorite) R.string.remove_favorite else R.string.add_favorite)) {
+                        onEvent(LauncherEvent.ToggleFavorite(app))
+                    }
+                }
                 Action(stringResource(if (hidden) R.string.unhide else R.string.hide)) { onEvent(LauncherEvent.ToggleHidden(app)) }
                 Action(stringResource(R.string.app_info)) { onEvent(LauncherEvent.AppInfo(app)) }
             }
@@ -255,6 +344,8 @@ private fun AzBar(sections: List<Pair<Char, Int>>, modifier: Modifier, onPick: (
 private fun SettingsScreen(
     state: UiState,
     loadIconPacks: suspend () -> List<IconPackInfo>,
+    isDefaultHome: Boolean,
+    onSetDefault: () -> Unit,
     onEvent: (LauncherEvent) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -265,6 +356,15 @@ private fun SettingsScreen(
                 BasicText(stringResource(R.string.settings), style = labelStyle, modifier = Modifier.weight(1f))
                 Action(stringResource(R.string.close), onClose)
             }
+        }
+        if (!isDefaultHome) item(key = "default-home") {
+            BasicText(
+                stringResource(R.string.set_default_home),
+                style = labelStyle,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onSetDefault)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
         }
         item(key = "packs-title") { SectionTitle(stringResource(R.string.icon_pack)) }
         item(key = "pack:system") {

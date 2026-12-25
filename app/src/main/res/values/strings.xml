@@ -14,4 +14,9 @@
     <string name="no_icon_packs">No hay packs instalados. Instala uno compatible con Nova o ADW desde la Play Store.</string>
     <string name="hidden_apps">Apps ocultas</string>
     <string name="no_hidden_apps">Ninguna app oculta. Mantén pulsada una app para ocultarla.</string>
+    <string name="all_apps">Todas las apps</string>
+    <string name="add_favorite">Añadir a inicio</string>
+    <string name="remove_favorite">Quitar de inicio</string>
+    <string name="no_favorites">Mantén pulsada una app en la lista y elige «Añadir a inicio» (hasta 10).</string>
+    <string name="set_default_home">Usar como launcher principal</string>
 </resources>
