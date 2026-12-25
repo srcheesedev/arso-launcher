@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Launcher</string>
+    <string name="search">Buscar</string>
+    <string name="hide">Ocultar</string>
+    <string name="unhide">Mostrar</string>
+    <string name="app_info">Info</string>
+    <string name="work_profile">trabajo</string>
+    <string name="jump_to">Ir a %1$s</string>
+</resources>
