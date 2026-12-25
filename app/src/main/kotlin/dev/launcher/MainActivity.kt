@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -25,7 +26,15 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watchApps() } }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
-            LauncherScreen(state, homePresses.intValue, vm.repo::cachedIcon, vm.repo::icon, vm::iconPacks, vm::onEvent)
+            LauncherScreen(
+                state = state,
+                homePresses = homePresses.intValue,
+                cachedIcon = vm.repo::cachedIcon,
+                loadIcon = vm.repo::icon,
+                loadIconPacks = vm::iconPacks,
+                defaultHome = remember { DefaultHome(vm::isDefaultHome, vm::defaultHomeIntent, vm::homeSettingsIntent) },
+                onEvent = vm::onEvent,
+            )
         }
     }
 
