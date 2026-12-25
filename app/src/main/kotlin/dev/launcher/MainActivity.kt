@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.watchApps() } }
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
-            LauncherScreen(state, homePresses.intValue, vm.repo::cachedIcon, vm.repo::icon, vm::onEvent)
+            LauncherScreen(state, homePresses.intValue, vm.repo::cachedIcon, vm.repo::icon, vm::iconPacks, vm::onEvent)
         }
     }
 
