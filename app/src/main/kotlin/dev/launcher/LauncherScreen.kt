@@ -73,6 +73,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Velocity
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Context
+import android.view.ViewGroup
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.key
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.launcher.widgets.LauncherWidgetHost.Companion.setSizeDp
+import dev.launcher.widgets.WidgetProvider
 import dev.launcher.core.AppEntry
 import dev.launcher.core.Favorites
 import dev.launcher.iconpacks.IconPackInfo
@@ -92,7 +102,14 @@ class DefaultHome(
     val settingsIntent: () -> Intent,
 )
 
-private enum class Screen { Home, Apps, Settings }
+/** Widget helpers, provided by the activity (adding needs its result callbacks). */
+class WidgetActions(
+    val createView: (Context, Int, AppWidgetProviderInfo) -> AppWidgetHostView,
+    val providers: suspend () -> List<WidgetProvider>,
+    val add: (AppWidgetProviderInfo) -> Unit,
+)
+
+private enum class Screen { Home, Apps, Settings, WidgetPicker }
 
 @Composable
 fun LauncherScreen(
@@ -102,6 +119,7 @@ fun LauncherScreen(
     loadIcon: (String, Int) -> Bitmap?,
     loadIconPacks: suspend () -> List<IconPackInfo>,
     defaultHome: DefaultHome,
+    widgetActions: WidgetActions,
     onEvent: (LauncherEvent) -> Unit,
 ) {
     val list = rememberLazyListState()
@@ -135,6 +153,10 @@ fun LauncherScreen(
     LaunchedEffect(homePresses) { dismiss(); list.scrollToItem(0) }
     LaunchedEffect(state.query) { list.scrollToItem(0) }
 
+    // Host views outlive screen switches: leaving Home must not rebuild every widget.
+    val widgetViews = remember { HashMap<Int, AppWidgetHostView>() }
+    LaunchedEffect(state.widgets) { widgetViews.keys.retainAll(state.widgets.mapTo(HashSet()) { it.id }) }
+
     val favoriteKeys = remember(state.favorites) { state.favorites.mapTo(HashSet()) { it.key } }
     val row: @Composable (AppEntry) -> Unit = { app ->
         AppRow(
@@ -153,16 +175,28 @@ fun LauncherScreen(
     }
 
     // Settings get a darker scrim so text stays readable over any wallpaper.
-    val scrim = if (screen == Screen.Settings) Color(0xCC000000) else Color(0x40000000)
+    val scrim = if (screen == Screen.Settings || screen == Screen.WidgetPicker) Color(0xCC000000) else Color(0x40000000)
     Box(Modifier.fillMaxSize().background(scrim).safeDrawingPadding(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize()) {
             when (screen) {
-                Screen.Home -> HomeScreen(state.favorites, row, openApps, onSettings = { expanded = null; screen = Screen.Settings })
+                Screen.Home -> HomeScreen(
+                    widgets = state.widgets,
+                    widgetView = { ctx, w -> widgetViews.getOrPut(w.id) { widgetActions.createView(ctx, w.id, w.info) } },
+                    favorites = state.favorites,
+                    row = row,
+                    onAllApps = openApps,
+                    onSettings = { expanded = null; screen = Screen.Settings },
+                )
+                Screen.WidgetPicker -> WidgetPicker(widgetActions.providers, onClose = { screen = Screen.Settings }) {
+                    screen = Screen.Home
+                    widgetActions.add(it)
+                }
                 Screen.Settings -> SettingsScreen(
                     state = state,
                     loadIconPacks = loadIconPacks,
                     isDefaultHome = remember { defaultHome.isDefault() },
                     onSetDefault = { runCatching { requestDefault.launch(defaultHome.requestIntent()) } },
+                    onAddWidget = { screen = Screen.WidgetPicker },
                     onEvent = onEvent,
                     onClose = { screen = Screen.Home },
                 )
@@ -192,6 +226,8 @@ fun LauncherScreen(
 /** Favourites at the bottom, thumb-reachable. Swipe up or tap "Todas las apps" for the full list. */
 @Composable
 private fun ColumnScope.HomeScreen(
+    widgets: List<WidgetUi>,
+    widgetView: (Context, WidgetUi) -> AppWidgetHostView,
     favorites: List<AppEntry>,
     row: @Composable (AppEntry) -> Unit,
     onAllApps: () -> Unit,
@@ -211,6 +247,24 @@ private fun ColumnScope.HomeScreen(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 pulled = 0f
                 return Velocity.Zero
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        val widthDp = maxWidth.value
+        Column {
+            widgets.forEach { w ->
+                key(w.id) {
+                    AndroidView(
+                        factory = { ctx -> widgetView(ctx, w).also { (it.parent as? ViewGroup)?.removeView(it) } },
+                        // Only tell the provider when the size really changes: each call wakes it up.
+                        update = { v ->
+                            val size = widthDp to w.heightDp.toFloat()
+                            if (v.tag != size) { v.tag = size; v.setSizeDp(size.first, size.second) }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(w.heightDp.dp).padding(vertical = 4.dp),
+                    )
+                }
             }
         }
     }
@@ -346,6 +400,7 @@ private fun SettingsScreen(
     loadIconPacks: suspend () -> List<IconPackInfo>,
     isDefaultHome: Boolean,
     onSetDefault: () -> Unit,
+    onAddWidget: () -> Unit,
     onEvent: (LauncherEvent) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -363,6 +418,25 @@ private fun SettingsScreen(
                 style = labelStyle,
                 modifier = Modifier.fillMaxWidth()
                     .clickable(role = Role.Button, onClick = onSetDefault)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+        item(key = "widgets-title") { SectionTitle(stringResource(R.string.widgets)) }
+        if (state.widgets.isEmpty()) item(key = "no-widgets") { Hint(stringResource(R.string.no_widgets)) }
+        items(state.widgets, key = { "widget:" + it.id }) { w ->
+            Row(Modifier.padding(start = 24.dp, end = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(w.label, style = labelStyle, modifier = Modifier.weight(1f))
+                Action(stringResource(R.string.shorter)) { onEvent(LauncherEvent.ResizeWidget(w.id, -1)) }
+                Action(stringResource(R.string.taller)) { onEvent(LauncherEvent.ResizeWidget(w.id, 1)) }
+                Action(stringResource(R.string.remove)) { onEvent(LauncherEvent.RemoveWidget(w.id)) }
+            }
+        }
+        item(key = "add-widget") {
+            BasicText(
+                stringResource(R.string.add_widget),
+                style = labelStyle,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onAddWidget)
                     .padding(horizontal = 24.dp, vertical = 12.dp),
             )
         }
@@ -404,4 +478,31 @@ private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 12.dp),
     )
+}
+
+@Composable
+private fun WidgetPicker(
+    loadProviders: suspend () -> List<WidgetProvider>,
+    onClose: () -> Unit,
+    onPick: (AppWidgetProviderInfo) -> Unit,
+) {
+    val providers by produceState<List<WidgetProvider>?>(null) { value = loadProviders() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item(key = "header") {
+            Row(Modifier.padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(stringResource(R.string.pick_widget), style = labelStyle, modifier = Modifier.weight(1f))
+                Action(stringResource(R.string.close), onClose)
+            }
+        }
+        items(providers.orEmpty(), key = { it.info.provider.flattenToString() + "#" + it.info.profile.hashCode() }) { p ->
+            Column(
+                Modifier.fillMaxWidth()
+                    .clickable(role = Role.Button) { onPick(p.info) }
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+            ) {
+                BasicText(p.label, style = labelStyle)
+                BasicText(p.appLabel, style = smallStyle)
+            }
+        }
+    }
 }

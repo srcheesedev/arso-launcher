@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "android-launcher"
-include(":app", ":core-launcher", ":iconpacks")
+include(":app", ":core-launcher", ":iconpacks", ":widgets")
