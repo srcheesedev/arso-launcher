@@ -23,6 +23,7 @@ class AppRepository(context: Context) {
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val userManager = context.getSystemService(UserManager::class.java)
     private val density = context.resources.displayMetrics.densityDpi
+    private val ownPackage = context.packageName
 
     @Volatile private var infos: Map<String, LauncherActivityInfo> = emptyMap()
 
@@ -37,7 +38,8 @@ class AppRepository(context: Context) {
         val map = HashMap<String, LauncherActivityInfo>()
         val apps = userManager.userProfiles.flatMap { user ->
             val serial = userManager.getSerialNumberForUser(user)
-            launcherApps.getActivityList(null, user).map { info ->
+            // The launcher itself is already on screen; listing it is noise.
+            launcherApps.getActivityList(null, user).filter { it.componentName.packageName != ownPackage }.map { info ->
                 AppEntry(
                     packageName = info.componentName.packageName,
                     className = info.componentName.className,

@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -39,6 +40,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
@@ -47,6 +50,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -76,17 +82,37 @@ fun LauncherScreen(
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf<String?>(null) }
+    // The text field only exists while searching: an idle focusable field gets focus back
+    // (and reopens the keyboard) whenever the window regains focus.
+    var searching by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
 
-    BackHandler(state.query.isNotEmpty() || expanded != null) {
+    val dismiss = {
+        keyboard?.hide()
+        searching = false
         expanded = null
-        onEvent(LauncherEvent.Query(""))
+        if (state.query.isNotEmpty()) onEvent(LauncherEvent.Query(""))
     }
-    LaunchedEffect(homePresses) { expanded = null; list.scrollToItem(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { dismiss() }
+    val launch = { app: AppEntry -> dismiss(); onEvent(LauncherEvent.Launch(app)) }
+
+    BackHandler(searching || expanded != null) { dismiss() }
+    LaunchedEffect(homePresses) { dismiss(); list.scrollToItem(0) }
     LaunchedEffect(state.query) { list.scrollToItem(0) }
 
     Box(Modifier.fillMaxSize().background(Color(0x40000000)).safeDrawingPadding(), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize()) {
-            SearchField(state.query, onEvent) { state.items.firstOrNull()?.let { onEvent(LauncherEvent.Launch(it)) } }
+            if (searching) {
+                SearchField(state.query, onEvent) { if (state.query.isNotBlank()) state.items.firstOrNull()?.let(launch) }
+            } else {
+                BasicText(
+                    stringResource(R.string.search),
+                    style = smallStyle,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(role = Role.Button) { expanded = null; searching = true }
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                )
+            }
             Box(Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize().padding(end = 32.dp), state = list) {
                     items(state.items, key = { it.key }) { app ->
@@ -96,7 +122,7 @@ fun LauncherScreen(
                             expanded = expanded == app.key,
                             cachedIcon = cachedIcon,
                             loadIcon = loadIcon,
-                            onClick = { expanded = null; onEvent(LauncherEvent.Launch(app)) },
+                            onClick = { launch(app) },
                             onLongClick = { expanded = if (expanded == app.key) null else app.key },
                             onEvent = onEvent,
                         )
@@ -112,6 +138,8 @@ fun LauncherScreen(
 
 @Composable
 private fun SearchField(query: String, onEvent: (LauncherEvent) -> Unit, onGo: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     BasicTextField(
         value = query,
         onValueChange = { onEvent(LauncherEvent.Query(it)) },
@@ -120,7 +148,7 @@ private fun SearchField(query: String, onEvent: (LauncherEvent) -> Unit, onGo: (
         cursorBrush = SolidColor(Color.White),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { onGo() }),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).padding(horizontal = 24.dp, vertical = 16.dp),
         decorationBox = { inner ->
             if (query.isEmpty()) BasicText(stringResource(R.string.search), style = smallStyle)
             inner()

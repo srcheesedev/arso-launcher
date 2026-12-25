@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three list rows: a minimal A-Z list. 108dp canvas, 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M38,40h4v4h-4z M48,40h22v4h-22z M38,52h4v4h-4z M48,52h16v4h-16z M38,64h4v4h-4z M48,64h20v4h-20z" />
+</vector>
