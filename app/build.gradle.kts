@@ -29,6 +29,7 @@ kotlin { jvmToolchain(21) }
 
 dependencies {
     implementation(project(":core-launcher"))
+    implementation(project(":widgets"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)

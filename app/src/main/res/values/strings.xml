@@ -19,4 +19,11 @@
     <string name="remove_favorite">Quitar de inicio</string>
     <string name="no_favorites">Mantén pulsada una app en la lista y elige «Añadir a inicio» (hasta 10).</string>
     <string name="set_default_home">Usar como launcher principal</string>
+    <string name="widgets">Widgets</string>
+    <string name="add_widget">Añadir widget</string>
+    <string name="pick_widget">Elegir widget</string>
+    <string name="no_widgets">Sin widgets. Aparecerán arriba en la pantalla de inicio.</string>
+    <string name="remove">Quitar</string>
+    <string name="taller">Más alto</string>
+    <string name="shorter">Más bajo</string>
 </resources>
